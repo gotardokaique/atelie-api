@@ -64,6 +64,12 @@ public class Atelie implements Serializable {
     @Column(name = "ate_uf", length = 2)
     private String uf;
 
+    @Column(name = "ate_limite_diario_entregas", nullable = false)
+    private int limiteDiarioEntregas = 5;
+
+    public int getLimiteDiarioEntregas() { return limiteDiarioEntregas; }
+    public void setLimiteDiarioEntregas(int limite) { this.limiteDiarioEntregas = limite; }
+
     public Atelie() {}
 
     public Long getId() { return id; }

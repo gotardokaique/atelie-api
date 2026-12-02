@@ -1,6 +1,7 @@
 package com.gestao.api.controllers;
 
 import java.util.List;
+import java.time.LocalDate;
 import java.util.Map;
 
 import org.springframework.http.HttpHeaders;
@@ -23,6 +24,7 @@ import com.gen.core.db.PageResult;
 import com.gen.core.db.filter.FilterQuery;
 import com.gen.core.api.ApiResponse;
 import com.gen.core.security.exception.BusinessException;
+import com.gestao.api.controllers.DTOs.CapacidadeEntregasDTO;
 import com.gestao.api.controllers.DTOs.ServicoComClienteRequestDTO;
 import com.gestao.api.controllers.DTOs.ServicoComClienteResponseDTO;
 import com.gestao.api.controllers.DTOs.ServicoRequestDTO;
@@ -55,6 +57,12 @@ public class ServicoController extends AbstractController {
         ServicoComClienteResponseDTO criado = servicoService.criarServicoComCliente(requestDTO);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.ok(criado, "Cliente e serviço cadastrados com sucesso."));
+    }
+
+    @GetMapping("/capacidade-entregas")
+    public ResponseEntity<CapacidadeEntregasDTO> capacidadeEntregas(
+            @RequestParam LocalDate inicio, @RequestParam LocalDate fim) {
+        return ResponseEntity.ok(servicoService.capacidadeEntregas(inicio, fim));
     }
 
     @GetMapping("/alertas-prazo")

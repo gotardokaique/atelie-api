@@ -12,7 +12,8 @@ public record AtelieDTO(
         String dataAberturaMei,
         String nomeResponsavel,
         String cidade,
-        String uf
+        String uf,
+        Integer limiteDiarioEntregas
 ) {
 
     public static AtelieDTO refactor(Atelie a) {
@@ -26,7 +27,8 @@ public record AtelieDTO(
                 a.getDataAberturaMei() != null ? a.getDataAberturaMei().toString() : null,
                 a.getNomeResponsavel(),
                 a.getCidade(),
-                a.getUf()
+                a.getUf(),
+                a.getLimiteDiarioEntregas()
         );
     }
 }

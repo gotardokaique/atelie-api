@@ -5,6 +5,9 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.LockModeType;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.gen.core.db.Condicao;
@@ -20,17 +23,22 @@ public class AtelieService {
 
     private final DAOController daoController;
 
+    @PersistenceContext
+    private EntityManager entityManager;
+
     public AtelieService(DAOController daoController) {
         this.daoController = daoController;
     }
 
     @Transactional
     public AtelieDTO obterDoUsuarioLogado() {
+        entityManager.find(Usuario.class, UserContext.getIdUsuario(), LockModeType.PESSIMISTIC_WRITE);
         return AtelieDTO.refactor(obterOuCriar(UserContext.getIdUsuario()));
     }
 
     @Transactional
     public AtelieDTO atualizar(AtelieDTO dto) {
+        entityManager.find(Usuario.class, UserContext.getIdUsuario(), LockModeType.PESSIMISTIC_WRITE);
         Atelie a = obterOuCriar(UserContext.getIdUsuario());
 
         if (dto.nome() != null)                 a.setNome(blankToNull(dto.nome()));
@@ -44,6 +52,13 @@ public class AtelieService {
         if (dto.nomeResponsavel() != null)      a.setNomeResponsavel(blankToNull(dto.nomeResponsavel()));
         if (dto.cidade() != null)               a.setCidade(blankToNull(dto.cidade()));
         if (dto.uf() != null)                   a.setUf(converterUf(dto.uf()));
+
+        if (dto.limiteDiarioEntregas() != null) {
+            if (dto.limiteDiarioEntregas() < 1) {
+                throw new BusinessException("O limite diário deve ser um número inteiro positivo.");
+            }
+            a.setLimiteDiarioEntregas(dto.limiteDiarioEntregas());
+        }
 
         return AtelieDTO.refactor(daoController.update(a));
     }

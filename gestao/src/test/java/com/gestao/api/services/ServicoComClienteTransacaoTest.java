@@ -44,6 +44,7 @@ import com.gestao.api.entities.Usuario;
 import com.gestao.api.services.exceptions.TelefoneJaCadastradoException;
 
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.EntityManager;
 
 /**
  * Sobe só o proxy transacional do Spring em volta dos services reais, com um
@@ -148,12 +149,18 @@ class ServicoComClienteTransacaoTest {
     @Autowired
     private TransacaoGravada transacoes;
 
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
+
     private QueryBuilder consulta;
 
     @BeforeEach
     void preparar() {
         reset(daoController);
         transacoes.zerar();
+
+        EntityManager entityManager = mock(EntityManager.class);
+        when(entityManagerFactory.createEntityManager()).thenReturn(entityManager);
 
         Usuario usuario = new Usuario();
         usuario.setId(7L);
@@ -162,6 +169,7 @@ class ServicoComClienteTransacaoTest {
 
         consulta = mock(QueryBuilder.class, Answers.RETURNS_SELF);
         when(daoController.select()).thenReturn(consulta);
+        when(daoController.select("id")).thenReturn(consulta);
         when(consulta.list()).thenReturn(List.of());
 
         when(daoController.insert(any(Pessoa.class))).thenAnswer(inv -> {

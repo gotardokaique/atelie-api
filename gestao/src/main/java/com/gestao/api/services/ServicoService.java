@@ -9,7 +9,6 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -34,6 +33,8 @@ import com.gen.core.db.filter.FilterQuery;
 import com.gen.core.security.exception.BusinessException;
 import com.gestao.api.bo.EstoqueBO;
 import com.gestao.api.context.UserContext;
+import com.gestao.api.controllers.DTOs.CapacidadeEntregaDiaDTO;
+import com.gestao.api.controllers.DTOs.CapacidadeEntregasDTO;
 import com.gestao.api.controllers.DTOs.DashboardStatsDTO;
 import com.gestao.api.controllers.DTOs.FaturamentoServicoPeriodoDTO;
 import com.gestao.api.controllers.DTOs.HorarioPicoDTO;
@@ -46,6 +47,8 @@ import com.gestao.api.controllers.DTOs.ServicoComClienteResponseDTO;
 import com.gestao.api.controllers.DTOs.ServicoRequestDTO;
 import com.gestao.api.controllers.DTOs.ServicoResponseDTO;
 import com.gestao.api.controllers.DTOs.ServicosPorMesDTO;
+import com.gestao.api.entities.Atelie;
+import com.gestao.api.entities.Configuracao;
 import com.gestao.api.entities.Despesa;
 import com.gestao.api.entities.FichaTecnica;
 import com.gestao.api.entities.Pessoa;
@@ -56,14 +59,15 @@ import com.gestao.api.enuns.StatusPagamento;
 import com.gestao.api.enuns.StatusServico;
 
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceContext;
-import jakarta.persistence.TypedQuery;
 
 @Service
 public class ServicoService {
 
     private static final Logger log = LoggerFactory.getLogger(ServicoService.class);
     private static final StatusServico FINALIZADO = StatusServico.FINALIZADO;
+    private static final int LIMITE_DIARIO_PADRAO = 5;
     private static final String CACHE_SERVICOS_EM_ABERTO = "SERVICOS_EM_ABERTO";
 
     private final DAOController daoController;
@@ -88,6 +92,7 @@ public class ServicoService {
     @Transactional
     @CacheEvict(value = CACHE_SERVICOS_EM_ABERTO, key = "T(com.gestao.api.context.UserContext).getIdUsuario()")
     public void criarServico(ServicoRequestDTO requestDTO) {
+        bloquearUsuario();
         Pessoa pessoa = null;
 
         if (requestDTO.pessoaId() != null) {
@@ -104,6 +109,7 @@ public class ServicoService {
             throw new BusinessException("Informe os dados do cliente e do serviço.");
         }
 
+        bloquearUsuario();
         Pessoa pessoa = pessoaService.criarPessoaEntity(requestDTO.cliente());
         Servico servico = criarServicoPara(pessoa, requestDTO.servico());
 
@@ -147,6 +153,7 @@ public class ServicoService {
 
         servico.setStatusPagamento(StatusPagamento.PENDENTE);
 
+        validarCapacidade(servico.getDataEntregaPrevista(), null);
         servico = salvar(servico);
 
         if (Boolean.TRUE.equals(requestDTO.geraDespesa()) && servico.getProduto() != null) {
@@ -154,6 +161,59 @@ public class ServicoService {
         }
 
         return servico;
+    }
+
+    private void bloquearUsuario() {
+        entityManager.find(Usuario.class, UserContext.getIdUsuario(), LockModeType.PESSIMISTIC_WRITE);
+    }
+
+    private int limiteDiario() {
+        List<Atelie> atelies = daoController.select()
+                .from(Atelie.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .limit(1)
+                .list();
+        return atelies.isEmpty() ? LIMITE_DIARIO_PADRAO : atelies.get(0).getLimiteDiarioEntregas();
+    }
+
+    private void validarCapacidade(LocalDate data, Long ignorarId) {
+        if (data == null) {
+            return;
+        }
+        var consulta = daoController.select("id")
+                .from(Servico.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("dataEntregaPrevista", Condicao.EQUAL, data);
+        if (ignorarId != null) {
+            consulta.where("id", Condicao.NOT_EQUAL, ignorarId);
+        }
+        int limite = limiteDiario();
+        List<Servico> agendados = consulta.limit(limite).list();
+        if (agendados.size() >= limite) {
+            throw new BusinessException("Esta data atingiu o limite diário de previsões de entrega. Selecione outra data disponível.");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public CapacidadeEntregasDTO capacidadeEntregas(LocalDate inicio, LocalDate fim) {
+        if (inicio == null || fim == null || fim.isBefore(inicio) || inicio.plusMonths(3).isBefore(fim)) {
+            throw new BusinessException("Informe um intervalo de datas válido de até três meses.");
+        }
+        List<Servico> servicos = daoController.select("dataEntregaPrevista")
+                .from(Servico.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("dataEntregaPrevista", Condicao.BETWEEN, inicio, fim)
+                .orderBy("dataEntregaPrevista", true)
+                .list();
+        Map<LocalDate, Long> contagens = servicos.stream()
+                .collect(Collectors.groupingBy(Servico::getDataEntregaPrevista, LinkedHashMap::new, Collectors.counting()));
+        List<CapacidadeEntregaDiaDTO> dias = contagens.entrySet().stream()
+                .map(item -> new CapacidadeEntregaDiaDTO(item.getKey(), item.getValue()))
+                .toList();
+        return new CapacidadeEntregasDTO(limiteDiario(), dias);
     }
 
     private void gerarDespesaEBaixarEstoque(Servico servico, Produto produto) {
@@ -325,63 +385,13 @@ public class ServicoService {
         return new PageResult<>(ServicoResponseDTO.refactor(servicos), pageNumber, pageSize, totalElements);
     }
 
-    // Query de contagem manual: espelha o mesmo WhereDB da listagem paginada
-    // (QueryBuilder não expõe count() nem os params já bindados).
     private long contarServicos(WhereDB where) {
-        StringBuilder jpql = new StringBuilder("SELECT COUNT(c) FROM Servico c JOIN c.usuario usuario ");
-        List<Object> params = new ArrayList<>();
-        boolean first = true;
-
-        for (WhereDB.WhereItem item : where.getItens()) {
-            jpql.append(first ? "WHERE " : "AND ");
-            first = false;
-
-            String campo = item.getCampo().contains(".") ? item.getCampo() : "c." + item.getCampo();
-            Condicao condicao = item.getCondicao();
-            Object[] valores = item.getValores();
-
-            switch (condicao) {
-                case BETWEEN -> {
-                    jpql.append(campo)
-                            .append(" BETWEEN ?").append(params.size() + 1)
-                            .append(" AND ?").append(params.size() + 2)
-                            .append(" ");
-                    params.add(valores[0]);
-                    params.add(valores[1]);
-                }
-                case IN -> {
-                    if (valores.length == 0) {
-                        jpql.append("1 = 0 ");
-                    } else {
-                        jpql.append(campo).append(" IN (");
-                        for (int i = 0; i < valores.length; i++) {
-                            if (i > 0) jpql.append(", ");
-                            jpql.append("?").append(params.size() + 1 + i);
-                        }
-                        jpql.append(") ");
-                        params.addAll(Arrays.asList(valores));
-                    }
-                }
-                case LIKE, ILIKE -> {
-                    String raw = String.valueOf(valores[0]);
-                    String likeVal = raw.contains("%") ? raw : "%" + raw + "%";
-                    jpql.append(campo).append(" ").append(condicao.getOperador())
-                            .append(" ?").append(params.size() + 1).append(" ");
-                    params.add(likeVal);
-                }
-                default -> {
-                    jpql.append(campo).append(" ").append(condicao.getOperador())
-                            .append(" ?").append(params.size() + 1).append(" ");
-                    params.add(valores[0]);
-                }
-            }
-        }
-
-        TypedQuery<Long> query = entityManager.createQuery(jpql.toString(), Long.class);
-        for (int i = 0; i < params.size(); i++) {
-            query.setParameter(i + 1, params.get(i));
-        }
-        return query.getSingleResult();
+        List<Servico> servicos = daoController.select("id")
+                .from(Servico.class)
+                .join("usuario")
+                .where(where)
+                .list();
+        return servicos.size();
     }
 
     @Transactional(readOnly = true)
@@ -428,7 +438,12 @@ public class ServicoService {
     @Transactional
     @CacheEvict(value = CACHE_SERVICOS_EM_ABERTO, key = "T(com.gestao.api.context.UserContext).getIdUsuario()")
     public void atualizarServicoCompleto(Long id, ServicoRequestDTO requestDTO) {
+        bloquearUsuario();
         Servico servicoExistente = buscarServicoById(id);
+        LocalDate dataAnterior = servicoExistente.getDataEntregaPrevista();
+        if (!Objects.equals(dataAnterior, requestDTO.dataEntregaPrevista())) {
+            validarCapacidade(requestDTO.dataEntregaPrevista(), id);
+        }
 
         estoqueBO.estornarSaidasPorServico(servicoExistente);
         despesaService.deletarPorServico(servicoExistente.getId());
@@ -461,6 +476,7 @@ public class ServicoService {
         LocalDate hoje = LocalDate.now(clock);
 
         if (servicoExistente.getDataEntregaPrevista() != null
+                && !Objects.equals(dataAnterior, servicoExistente.getDataEntregaPrevista())
                 && servicoExistente.getDataEntregaPrevista().isBefore(hoje)) {
             throw new BusinessException("A data de previsão de entrega não pode ser no passado.");
         }
@@ -960,11 +976,11 @@ public class ServicoService {
     public List<ServicoResponseDTO> getServicosProximosPrazo() {
         // Lê a preferência do usuário: respeita o switch e a antecedência configurada.
         Long usuarioId = UserContext.getIdUsuario();
-        List<com.gestao.api.entities.Configuracao> cfgs;
+        List<Configuracao> cfgs;
         try {
             cfgs = daoController
                     .select()
-                    .from(com.gestao.api.entities.Configuracao.class)
+                    .from(Configuracao.class)
                     .join("usuario")
                     .where("usuario.id", Condicao.EQUAL, usuarioId)
                     .limit(1)
@@ -976,7 +992,7 @@ public class ServicoService {
         boolean notificar = true;
         int diasAntecedencia = 3;
         if (!cfgs.isEmpty()) {
-            com.gestao.api.entities.Configuracao cfg = cfgs.get(0);
+            Configuracao cfg = cfgs.get(0);
             if (Boolean.FALSE.equals(cfg.getNotificarPrazo())) notificar = false;
             if (cfg.getDiasAntecedenciaPrazo() != null && cfg.getDiasAntecedenciaPrazo() > 0) {
                 diasAntecedencia = cfg.getDiasAntecedenciaPrazo();
