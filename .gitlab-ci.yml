@@ -1,7 +1,10 @@
 stages:
   - build
   - dockerize
+  - pre-deploy
   - deploy
+  - verify
+  - rollback
 
 variables:
   MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
@@ -9,16 +12,31 @@ variables:
   IMAGE_TAG: "$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
   IMAGE_LATEST: "$CI_REGISTRY_IMAGE:latest"
 
-cache:
-  key: "$CI_JOB_NAME"
-  paths:
-    - .m2/repository
-
-build:
-  stage: build
-  image: maven:3.9-eclipse-temurin-21
+.release:
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+
+.ssh:
+  extends: .release
+  image: alpine:latest
+  dependencies: []
+  timeout: 20m
+  resource_group: production
+  before_script:
+    - apk add --no-cache openssh-client
+    - eval "$(ssh-agent -s)"
+    - echo "$SSH_PRIVATE_KEY_B64" | base64 -d | ssh-add -
+    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+    - ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+build:
+  extends: .release
+  stage: build
+  image: maven:3.9-eclipse-temurin-21
+  cache:
+    key: "$CI_JOB_NAME"
+    paths:
+      - .m2/repository
   script:
     - mvn $MAVEN_CLI_OPTS clean package
   artifacts:
@@ -27,30 +45,54 @@ build:
     expire_in: 1 hour
 
 dockerize:
+  extends: .release
   stage: dockerize
   image: docker:27
   services:
     - docker:27-dind
-  rules:
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+  dependencies:
+    - build
   script:
     - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker build -t "$IMAGE_TAG" -t "$IMAGE_LATEST" .
+    - docker build --pull -t "$IMAGE_TAG" -t "$IMAGE_LATEST" .
     - docker push "$IMAGE_TAG"
     - docker push "$IMAGE_LATEST"
 
+pre-deploy:
+  extends: .ssh
+  stage: pre-deploy
+  script:
+    - >
+      ssh "$VPS_USER@$VPS_HOST"
+      "sudo -n /usr/local/sbin/deploy-atelie
+      prepare $CI_COMMIT_TAG $CI_PIPELINE_ID"
+
 deploy:
+  extends: .ssh
   stage: deploy
-  image: alpine:latest
-  resource_group: production
-  timeout: 20m
+  script:
+    - >
+      ssh -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST"
+      "sudo -n /usr/local/sbin/deploy-atelie
+      deploy $CI_COMMIT_TAG $CI_PIPELINE_ID"
+
+verify:
+  extends: .ssh
+  stage: verify
+  script:
+    - >
+      ssh "$VPS_USER@$VPS_HOST"
+      "sudo -n /usr/local/sbin/deploy-atelie
+      verify $CI_COMMIT_TAG $CI_PIPELINE_ID"
+
+rollback:
+  extends: .ssh
+  stage: rollback
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
-  before_script:
-    - apk add --no-cache openssh-client
-    - eval "$(ssh-agent -s)"
-    - echo "$SSH_PRIVATE_KEY_B64" | base64 -d | ssh-add -
-    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
-    - ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+      when: on_failure
   script:
-    - ssh -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST" "sudo -n /usr/local/sbin/deploy-atelie $CI_COMMIT_TAG"
+    - >
+      ssh -o ServerAliveInterval=30 "$VPS_USER@$VPS_HOST"
+      "sudo -n /usr/local/sbin/deploy-atelie
+      rollback $CI_COMMIT_TAG $CI_PIPELINE_ID"
