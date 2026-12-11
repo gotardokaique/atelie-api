@@ -1,4 +1,4 @@
-"""Integração HTTP/PostgreSQL local: python3 gestao/src/test/integration/test_capacidade_local.py.
+"""Integração HTTP/PostgreSQL local: python3 src/test/integration/test_capacidade_local.py.
 
 Requer API local em localhost:8080, container gestao-atelie-postgres e bcrypt.
 Cria usuários isolados e remove os dados de teste ao final.
@@ -14,8 +14,8 @@ import uuid
 
 import bcrypt
 
-ROOT = pathlib.Path(__file__).resolve().parents[4]
-CONFIG = ROOT / 'gestao/src/main/resources/application.properties'
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+CONFIG = ROOT / 'src/main/resources/application.properties'
 BASE = 'http://localhost:8080/api/v1'
 
 
