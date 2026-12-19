@@ -54,6 +54,7 @@ import com.gestao.api.controllers.DTOs.ServicosPorMesDTO;
 import com.gestao.api.entities.Atelie;
 import com.gestao.api.entities.Configuracao;
 import com.gestao.api.entities.Despesa;
+import com.gestao.api.entities.Agendamento;
 import com.gestao.api.entities.FichaTecnica;
 import com.gestao.api.entities.Pessoa;
 import com.gestao.api.entities.Produto;
@@ -171,6 +172,30 @@ public class ServicoService {
         }
 
         return servico;
+    }
+
+    /** Reutiliza a criação da OS e devolve seu ID para a transação da Agenda. */
+    @Transactional
+    @CacheEvict(value = CACHE_SERVICOS_EM_ABERTO, key = "T(com.gestao.api.context.UserContext).getIdUsuario()")
+    public Servico criarServicoParaAgenda(ServicoRequestDTO pedido) {
+        if (pedido == null || pedido.pessoaId() == null) {
+            throw new BusinessException("Selecione um cliente para o agendamento.");
+        }
+
+        List<Pessoa> pessoas = daoController
+                .select()
+                .from(Pessoa.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("id", Condicao.EQUAL, pedido.pessoaId())
+                .limit(1)
+                .list();
+
+        if (pessoas.isEmpty()) {
+            throw new NotFoundException("Cliente não encontrado.");
+        }
+
+        return criarServicoPara(pessoas.get(0), pedido);
     }
 
     private void bloquearUsuario() {
@@ -500,7 +525,22 @@ public class ServicoService {
     @Transactional
     @CacheEvict(value = CACHE_SERVICOS_EM_ABERTO, key = "T(com.gestao.api.context.UserContext).getIdUsuario()")
     public void deletarServico(Long id) {
+        // Mesmo lock da Agenda: exclusão e primeira reserva não podem competir.
+        Usuario usuario = daoController.select().from(Usuario.class).id(UserContext.getIdUsuario());
+        entityManager.lock(usuario, LockModeType.PESSIMISTIC_WRITE);
         Servico servicoExistente = buscarServicoById(id);
+        List<Agendamento> agendamentos = daoController
+                .select()
+                .from(Agendamento.class)
+                .join("servico")
+                .where("servico.usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("servico.id", Condicao.EQUAL, id)
+                .limit(1)
+                .list();
+
+        if (agendamentos.isEmpty() == false) {
+            throw new BusinessException("Este serviço possui agendamentos e deve ser preservado no histórico.");
+        }
         estoqueBO.estornarSaidasPorServico(servicoExistente);
         despesaService.deletarPorServico(servicoExistente.getId());
         daoController.delete(servicoExistente);
