@@ -1,8 +1,13 @@
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:27-jre-alpine
 
 WORKDIR /app
-COPY gestao/target/*.jar app.jar
 
-ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
+RUN apk add --no-cache curl
+
+COPY target/atelie.jar app.jar
+
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
+
 EXPOSE 8080
+
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

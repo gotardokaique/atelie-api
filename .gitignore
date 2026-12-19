@@ -1,43 +1,68 @@
-# Maven
-**/target/
+# Maven, Eclipse and generated reports
+target/
+bin/
+.m2/
 *.class
+*.jar
+*.jar.original
+*.war
+*.ear
+surefire-reports/
+failsafe-reports/
+jacoco.exec
+hs_err_pid*.log
+replay_pid*.log
 
-# Eclipse / STS
-**/.classpath
-**/.factorypath
-**/.project
-**/.settings/
-**/.properties
-**/.springBeans
-**/.sts4-cache/
-
-# IntelliJ IDEA
-**/.idea/
+# IDEs and local tooling
+.classpath
+.factorypath
+.project
+.settings/
+.properties
+.springBeans
+.sts4-cache/
+.metadata/
+.idea/
 *.iws
 *.iml
 *.ipr
+.vscode/
+.claude/
+nbproject/private/
+nbbuild/
+nbdist/
+.nb-gradle/
+/dist/
 
-# VS Code
-**/.vscode/
+# Local configuration and credentials
+config.properties
+/src/main/resources/application.properties
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+application-local.yaml
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
 
-# NetBeans
-**/nbproject/private/
-**/nbbuild/
-**/dist/
-**/nbdist/
-**/.nb-gradle/
+# Python test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
 
-# OS
+# Logs, dumps and temporary files
+*.log
+*.dump
+*.hprof
+*.bak
+*.tmp
+*.swp
+*~
+.gitignore.save
 .DS_Store
 Thumbs.db
-
-src/main/resources/
-
-# Saída de build (Eclipse/Maven)
-bin/
-target/
-
-# Segredos locais e workspace do Eclipse
-config.properties
-**/config.properties
-.metadata/

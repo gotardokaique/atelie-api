@@ -1,0 +1,5 @@
+# The Maven build job supplies the runnable JAR.
+**
+!target/
+target/**
+!target/atelie.jar
