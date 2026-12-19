@@ -28,7 +28,7 @@
         <jjwt.version>0.13.0</jjwt.version>
         <poi.version>6.0.0</poi.version>
         <resilience4j.version>2.4.0</resilience4j.version>
-        <gen-core.version>1.1.13</gen-core.version>
+        <gen-core.version>2.0.0</gen-core.version>
     </properties>
 
     <!-- Repositories -->
@@ -245,7 +245,7 @@
         <profile>
             <id>local</id>
             <properties>
-                <gen-core.version>0.0.2-SNAPSHOT</gen-core.version>
+                <gen-core.version>0.0.2-querybuilder-SNAPSHOT</gen-core.version>
             </properties>
         </profile>
     </profiles>

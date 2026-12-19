@@ -1,5 +1,7 @@
 package com.gestao.api.services;
 
+import static com.gen.core.db.QueryExpression.trustedHql;
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -11,6 +13,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.gen.core.db.Condicao;
 import com.gen.core.db.DAOController;
 import com.gen.core.db.PageResult;
+import com.gen.core.db.QueryExpression;
 import com.gen.core.db.WhereDB;
 import com.gen.core.db.exception.NotFoundException;
 import com.gen.core.db.filter.FilterQuery;
@@ -61,6 +65,7 @@ import com.gestao.api.enuns.StatusServico;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Tuple;
 
 @Service
 public class ServicoService {
@@ -69,6 +74,11 @@ public class ServicoService {
     private static final StatusServico FINALIZADO = StatusServico.FINALIZADO;
     private static final int LIMITE_DIARIO_PADRAO = 5;
     private static final String CACHE_SERVICOS_EM_ABERTO = "SERVICOS_EM_ABERTO";
+    private static final QueryExpression CADASTRO_MES = trustedHql("truncate(c.dataCadastro, month)").as("periodo");
+    private static final QueryExpression CADASTRO_DIA = trustedHql("truncate(c.dataCadastro, day)").as("periodo");
+    private static final QueryExpression TOTAL_SERVICOS = trustedHql("count(c)").as("quantidade");
+    private static final QueryExpression SOMA_VALORES = trustedHql("sum(c.valor)").as("valor");
+    private static final QueryExpression STATUS_SERVICO = trustedHql("c.statusServico").as("status");
 
     private final DAOController daoController;
     private final Clock clock;
@@ -386,12 +396,11 @@ public class ServicoService {
     }
 
     private long contarServicos(WhereDB where) {
-        List<Servico> servicos = daoController.select("id")
+        return daoController.select()
                 .from(Servico.class)
                 .join("usuario")
                 .where(where)
-                .list();
-        return servicos.size();
+                .count();
     }
 
     @Transactional(readOnly = true)
@@ -522,23 +531,28 @@ public class ServicoService {
 
     @Transactional(readOnly = true)
     public DashboardStatsDTO getDashboardStats() {
-        // Estoque atual (sem data)
-        long pendenteCount = countByStatus(StatusServico.PENDENTE);
-        long emAndamentoCount = countByStatus(StatusServico.EM_ANDAMENTO);
-        long urgenteCount = countByStatus(StatusServico.URGENTE);
+        List<Tuple> linhas = daoController.select().from(Servico.class)
+                .join("usuario")
+                .where(whereServicosEmAberto(null))
+                .groupBy(STATUS_SERVICO)
+                .listTuple(STATUS_SERVICO, TOTAL_SERVICOS);
+        Map<StatusServico, Long> porStatus = new EnumMap<>(StatusServico.class);
+        for (Tuple linha : linhas) {
+            porStatus.put(linha.get("status", StatusServico.class), linha.get("quantidade", Long.class));
+        }
 
-        LocalDate hoje = LocalDate.now(clock);
-        YearMonth mesAtual = YearMonth.from(hoje);
-
-        LocalDate inicioMesDate = mesAtual.atDay(1);
-        LocalDate fimMesDate = mesAtual.atEndOfMonth();
-
-        long finalizadosNoMesCount = buscarServicosFinalizadosEntre(inicioMesDate, fimMesDate).size();
+        YearMonth mesAtual = YearMonth.now(clock);
+        long finalizadosNoMesCount = daoController.select().from(Servico.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("statusPagamento", Condicao.EQUAL, StatusPagamento.PAGO)
+                .where("dataFinalizacao", Condicao.BETWEEN, mesAtual.atDay(1), mesAtual.atEndOfMonth())
+                .count();
 
         return new DashboardStatsDTO(
-                pendenteCount,
-                emAndamentoCount,
-                urgenteCount,
+                porStatus.getOrDefault(StatusServico.PENDENTE, 0L),
+                porStatus.getOrDefault(StatusServico.EM_ANDAMENTO, 0L),
+                porStatus.getOrDefault(StatusServico.URGENTE, 0L),
                 finalizadosNoMesCount);
     }
 
@@ -578,13 +592,17 @@ public class ServicoService {
 
     @Transactional(readOnly = true)
     public ResumoFinanceiroDTO getResumoFinanceiroUltimos7Dias() {
-        LocalDate hoje = LocalDate.now(clock);
-
-        LocalDateTime inicio = hoje.minusDays(6).atStartOfDay();
-
-        List<Servico> servicos = buscarServicosPagosFinalizadosPorDataCadastroEntre(inicio);
-
-        return new ResumoFinanceiroDTO(somarValor(servicos), servicos.size());
+        LocalDateTime inicio = LocalDate.now(clock).minusDays(6).atStartOfDay();
+        Tuple resumo = daoController.select().from(Servico.class)
+                .join("usuario")
+                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
+                .where("statusPagamento", Condicao.EQUAL, StatusPagamento.PAGO)
+                .where("statusServico", Condicao.EQUAL, StatusServico.FINALIZADO)
+                .where("dataCadastro", Condicao.GREATER_OR_EQUAL, inicio)
+                .listTuple(SOMA_VALORES, TOTAL_SERVICOS)
+                .getFirst();
+        BigDecimal valor = Objects.requireNonNullElse(resumo.get("valor", BigDecimal.class), BigDecimal.ZERO);
+        return new ResumoFinanceiroDTO(valor, resumo.get("quantidade", Long.class));
     }
 
     @Transactional(readOnly = true)
@@ -657,18 +675,6 @@ public class ServicoService {
                 .where("statusPagamento", Condicao.EQUAL, StatusPagamento.PAGO)
                 .where("dataFinalizacao", Condicao.BETWEEN, inicio, fim)
                 .list();
-    }
-
-    private long countByStatus(StatusServico status) {
-        List<Servico> servicos = daoController
-                .select()
-                .from(Servico.class)
-                .join("usuario")
-                .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
-                .where("statusServico", Condicao.EQUAL, status)
-                .list();
-
-        return servicos.size();
     }
 
     private long countFinalizadosEntre(LocalDate inicio, LocalDate fim) {
@@ -1046,43 +1052,25 @@ public class ServicoService {
         LocalDate hoje = LocalDate.now(clock);
         YearMonth mesAtual = YearMonth.from(hoje);
 
-        // janela: mês atual e mais 5 para trás
         YearMonth inicioYm = mesAtual.minusMonths(5);
-
-        LocalDateTime inicio = inicioYm.atDay(1).atStartOfDay();
-        LocalDateTime fimExclusivo = mesAtual.plusMonths(1).atDay(1).atStartOfDay();
-
-        Map<YearMonth, Long> contagem = new LinkedHashMap<>();
-        for (int i = 0; i < 6; i++) {
-            YearMonth ym = inicioYm.plusMonths(i);
-            contagem.put(ym, 0L);
-        }
-
-        List<Servico> servicos = daoController
-                .select()
-                .from(Servico.class)
+        List<Tuple> linhas = daoController.select().from(Servico.class)
                 .join("usuario")
                 .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
-                .where("dataCadastro", Condicao.BETWEEN, inicio, fimExclusivo)
-                .list();
+                .where("dataCadastro", Condicao.GREATER_OR_EQUAL, inicioYm.atDay(1).atStartOfDay())
+                .where("dataCadastro", Condicao.LESS_THAN, mesAtual.plusMonths(1).atDay(1).atStartOfDay())
+                .groupBy(CADASTRO_MES)
+                .listTuple(CADASTRO_MES, TOTAL_SERVICOS);
 
-        // 3) Agrupa em memória por YearMonth
-        for (Servico ser : servicos) {
-            if (ser.getDataCadastro() == null)
-                continue;
-            YearMonth ym = YearMonth.from(ser.getDataCadastro());
-
-            if (ym.isBefore(inicioYm) || ym.isAfter(mesAtual))
-                continue;
-            contagem.put(ym, contagem.getOrDefault(ym, 0L) + 1L);
+        Map<YearMonth, Long> contagem = new HashMap<>();
+        for (Tuple linha : linhas) {
+            contagem.put(YearMonth.from(linha.get("periodo", LocalDateTime.class)), linha.get("quantidade", Long.class));
         }
 
-        // 4) Formata "MM/yyyy"
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MM/yyyy");
-
-        List<ServicosPorMesDTO> out = new ArrayList<>();
-        for (var e : contagem.entrySet()) {
-            out.add(new ServicosPorMesDTO(e.getKey().format(fmt), e.getValue()));
+        List<ServicosPorMesDTO> out = new ArrayList<>(6);
+        for (int i = 0; i < 6; i++) {
+            YearMonth ym = inicioYm.plusMonths(i);
+            out.add(new ServicosPorMesDTO(ym.format(fmt), contagem.getOrDefault(ym, 0L)));
         }
 
         return out;
@@ -1113,32 +1101,18 @@ public class ServicoService {
         YearMonth mesAtual = YearMonth.from(hoje);
         YearMonth inicioYm = mesAtual.minusMonths(meses - 1L);
 
-        LocalDate inicio = inicioYm.atDay(1);
-        LocalDate fim = mesAtual.atEndOfMonth();
+        Map<YearMonth, FaturamentoServicoPeriodoDTO> porMes = new HashMap<>();
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MM/yyyy");
+        for (Tuple linha : agregarFaturamento(inicioYm.atDay(1), mesAtual.plusMonths(1).atDay(1), CADASTRO_MES)) {
+            YearMonth ym = YearMonth.from(linha.get("periodo", LocalDateTime.class));
+            BigDecimal valor = Objects.requireNonNullElse(linha.get("valor", BigDecimal.class), BigDecimal.ZERO);
+            porMes.put(ym, new FaturamentoServicoPeriodoDTO(ym.format(fmt), valor, linha.get("quantidade", Long.class)));
+        }
 
-        Map<YearMonth, BigDecimal> valorPorMes = new LinkedHashMap<>();
-        Map<YearMonth, Long> qtdPorMes = new LinkedHashMap<>();
+        List<FaturamentoServicoPeriodoDTO> out = new ArrayList<>(meses);
         for (int i = 0; i < meses; i++) {
             YearMonth ym = inicioYm.plusMonths(i);
-            valorPorMes.put(ym, BigDecimal.ZERO);
-            qtdPorMes.put(ym, 0L);
-        }
-
-        for (Servico s : buscarFinalizadosPagosPorCadastroEntre(inicio, fim)) {
-            if (s.getDataCadastro() == null)
-                continue;
-            YearMonth ym = YearMonth.from(s.getDataCadastro());
-            if (!valorPorMes.containsKey(ym))
-                continue;
-            BigDecimal v = s.getValor() == null ? BigDecimal.ZERO : s.getValor();
-            valorPorMes.put(ym, valorPorMes.get(ym).add(v));
-            qtdPorMes.put(ym, qtdPorMes.get(ym) + 1L);
-        }
-
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("MM/yyyy");
-        List<FaturamentoServicoPeriodoDTO> out = new ArrayList<>();
-        for (YearMonth ym : valorPorMes.keySet()) {
-            out.add(new FaturamentoServicoPeriodoDTO(ym.format(fmt), valorPorMes.get(ym), qtdPorMes.get(ym)));
+            out.add(porMes.getOrDefault(ym, new FaturamentoServicoPeriodoDTO(ym.format(fmt), BigDecimal.ZERO, 0L)));
         }
         return out;
     }
@@ -1147,50 +1121,40 @@ public class ServicoService {
         LocalDate hoje = LocalDate.now(clock);
         int totalDias = numBuckets * tamBucketDias;
         LocalDate inicio = hoje.minusDays(totalDias - 1L); // inclui hoje
-        LocalDate fim = hoje;
-
-        List<LocalDate> bucketInicios = new ArrayList<>();
         BigDecimal[] valores = new BigDecimal[numBuckets];
         long[] qtds = new long[numBuckets];
         for (int i = 0; i < numBuckets; i++) {
-            bucketInicios.add(inicio.plusDays((long) i * tamBucketDias));
             valores[i] = BigDecimal.ZERO;
-            qtds[i] = 0L;
         }
 
-        for (Servico s : buscarFinalizadosPagosPorCadastroEntre(inicio, fim)) {
-            if (s.getDataCadastro() == null)
-                continue;
-            LocalDate d = s.getDataCadastro().toLocalDate();
-            long diff = ChronoUnit.DAYS.between(inicio, d);
-            if (diff < 0)
-                continue;
+        for (Tuple linha : agregarFaturamento(inicio, hoje.plusDays(1), CADASTRO_DIA)) {
+            LocalDate dia = linha.get("periodo", LocalDateTime.class).toLocalDate();
+            long diff = ChronoUnit.DAYS.between(inicio, dia);
             int idx = (int) (diff / tamBucketDias);
-            if (idx < 0 || idx >= numBuckets)
-                continue;
-            BigDecimal v = s.getValor() == null ? BigDecimal.ZERO : s.getValor();
-            valores[idx] = valores[idx].add(v);
-            qtds[idx] = qtds[idx] + 1L;
+            BigDecimal valor = Objects.requireNonNullElse(linha.get("valor", BigDecimal.class), BigDecimal.ZERO);
+            valores[idx] = valores[idx].add(valor);
+            qtds[idx] += linha.get("quantidade", Long.class);
         }
 
         DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM");
-        List<FaturamentoServicoPeriodoDTO> out = new ArrayList<>();
+        List<FaturamentoServicoPeriodoDTO> out = new ArrayList<>(numBuckets);
         for (int i = 0; i < numBuckets; i++) {
-            out.add(new FaturamentoServicoPeriodoDTO(bucketInicios.get(i).format(fmt), valores[i], qtds[i]));
+            LocalDate inicioBucket = inicio.plusDays((long) i * tamBucketDias);
+            out.add(new FaturamentoServicoPeriodoDTO(inicioBucket.format(fmt), valores[i], qtds[i]));
         }
         return out;
     }
 
-    private List<Servico> buscarFinalizadosPagosPorCadastroEntre(LocalDate inicio, LocalDate fim) {
-        return daoController
-                .select()
-                .from(Servico.class)
+    private List<Tuple> agregarFaturamento(LocalDate inicio, LocalDate fimExclusivo, QueryExpression periodo) {
+        return daoController.select().from(Servico.class)
                 .join("usuario")
                 .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
                 .where("statusServico", Condicao.EQUAL, StatusServico.FINALIZADO)
                 .where("statusPagamento", Condicao.EQUAL, StatusPagamento.PAGO)
-                .where("dataCadastro", Condicao.BETWEEN, inicio.atStartOfDay(), fim.atTime(LocalTime.MAX))
-                .list();
+                .where("dataCadastro", Condicao.GREATER_OR_EQUAL, inicio.atStartOfDay())
+                .where("dataCadastro", Condicao.LESS_THAN, fimExclusivo.atStartOfDay())
+                .groupBy(periodo)
+                .listTuple(periodo, SOMA_VALORES, TOTAL_SERVICOS);
     }
 
 }

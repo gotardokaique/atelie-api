@@ -419,15 +419,15 @@ public class PessoaService {
         LocalDate inicioMes = hoje.withDayOfMonth(1);
         LocalDate fimMes = hoje.withDayOfMonth(hoje.lengthOfMonth());
 
-        List<Pessoa> pessoasMes = daoController
+        long total = daoController
                 .select()
                 .from(Pessoa.class)
                 .join("usuario")
                 .where("usuario.id", Condicao.EQUAL, UserContext.getIdUsuario())
                 .where("dataCadastro", Condicao.GREATER_OR_EQUAL, inicioMes)
                 .where("dataCadastro", Condicao.LESS_OR_EQUAL, fimMes)
-                .list();
+                .count();
 
-        return pessoasMes.size();
+        return Math.toIntExact(total);
     }
 }
